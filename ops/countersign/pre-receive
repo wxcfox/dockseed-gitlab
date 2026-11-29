@@ -1,0 +1,53 @@
+#!/bin/sh
+# Countersign (docs/countersign.md): the hard stop for controlled branches. Installed as a
+# global server hook (<custom_hooks_dir>/pre-receive.d/countersign), it refuses every update
+# of a controlled branch that does not come from the service account, whatever the channel:
+# git push, the Merge button, the API, GraphQL, the /merge quick action, an automatic merge.
+#
+# It reads the list the countersign service writes to the shared volume at start: first line
+# "bot user-<id>" (the service account's numeric user id, compared with GL_ID), then one
+# "<group path> <branch>" line per controlled branch. No file (the service is not up, or the
+# volume is not mounted) or no such line: nothing is controlled, the update passes. Creating a
+# branch (old revision all zeros) passes only in a repository that has no branch yet: GitLab
+# creates the default branch that way when a project is initialized. Elsewhere creating or
+# deleting a controlled branch is refused like any other update. If git cannot be asked, a
+# creation passes rather than blocking a new project.
+CONTROLLED=${COUNTERSIGN_CONTROLLED:-/run/countersign/controlled}
+[ -f "$CONTROLLED" ] || exit 0
+bot=$(sed -n '1s/^bot //p' "$CONTROLLED")
+if [ -n "$bot" ] && [ "$GL_ID" = "$bot" ]; then
+  exit 0
+fi
+zero40=0000000000000000000000000000000000000000
+zero64=0000000000000000000000000000000000000000000000000000000000000000
+has_branches=
+while read -r old new ref; do
+  case $ref in
+    refs/heads/*) ;;
+    *) continue ;;
+  esac
+  case $old in
+    "$zero40"|"$zero64")
+      if [ -z "$has_branches" ]; then
+        # The new ref is not written yet, so this is the repository as it was before the push.
+        has_branches=$(PATH=/opt/gitlab/embedded/bin:$PATH git for-each-ref --count=1 refs/heads 2>/dev/null && echo end || echo end)
+        [ "$has_branches" = end ] && has_branches=empty || has_branches=some
+      fi
+      [ "$has_branches" = empty ] && continue
+      ;;
+  esac
+  branch=${ref#refs/heads/}
+  line=0
+  while read -r group name; do
+    line=$((line + 1))
+    [ "$line" -eq 1 ] && continue
+    [ "$name" = "$branch" ] || continue
+    case $GL_PROJECT_PATH in
+      "$group"|"$group"/*)
+        echo "GL-HOOK-ERR: $branch 是会签受控分支，只能由会签合并（countersign）；不接受直接推送、删除或页面合并。" >&2
+        exit 1
+        ;;
+    esac
+  done < "$CONTROLLED"
+done
+exit 0

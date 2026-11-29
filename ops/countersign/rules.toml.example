@@ -1,0 +1,21 @@
+# 会签规则（说明见 docs/countersign.md）。复制到会签目录（COUNTERSIGN_SECRETS_DIR）下的 rules.toml，替换示例值。
+# 每个字段都必填，没有默认值：
+#   action    delete（删除工程或组，最多一条）或 merge（合并到受控分支，可以多条）
+#   groups    只在 merge 里写：受控组的完整路径，不带前导斜杠；它的子组和以后新建的工程都受控
+#   branches  只在 merge 里写：受控分支的精确名字
+#   rosters   名册：name 是写进记录的角色名，votes 是最少票数，members 是 GitLab 用户名；
+#             delete 里可写 "@admin"（现任实例管理员），merge 里可写 "@maintainer"（该工程的 Maintainer 和 Owner）
+# 一人只算一票。只在服务启动时读，改了就 docker compose restart countersign；有错服务拒绝启动。
+
+[[rule]]
+action  = "delete"
+rosters = [{ name = "管理员", votes = 2, members = ["@admin"] }]
+
+[[rule]]
+action   = "merge"
+groups   = ["example-group/regulated"]
+branches = ["main"]
+rosters  = [
+  { name = "研发负责人", votes = 1, members = ["@maintainer"] },
+  { name = "质量放行",   votes = 1, members = ["alice", "bob"] },
+]
