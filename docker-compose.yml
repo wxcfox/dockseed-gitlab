@@ -69,6 +69,12 @@ services:
       - dockseed-gitlab-config:/etc/gitlab
       - dockseed-gitlab-logs:/var/log/gitlab
       - dockseed-gitlab-data:/var/opt/gitlab
+      # 会签（可选）写的受控分支清单，给全局 pre-receive 钩子读（docs/countersign.md）；不启用会签时是个空目录。
+      # 挂载不能按 profile 加，所以无条件挂；从没有这一行的版本升级时，下一次 up 会重建 gitlab 容器一次。
+      - type: volume
+        source: countersign-state
+        target: /run/countersign
+        read_only: true
     healthcheck:
       test:
         - CMD-SHELL
@@ -79,38 +85,47 @@ services:
       start_period: 5m
     stop_grace_period: 10m
 
-  # 删除需管理员共同确认（可选），见 docs/deletion-control.md。仅在启用 deletion-control
-  # profile 时创建；未启用时不渲染、不启动，gitlab 服务不受影响。转发规则写在持久化的
-  # gitlab.rb 里（ops/deletion-control/gitlab.rb.example），由 GitLab 自带的 Nginx 执行。
-  # 这里不能写 ${VAR:?}：未启用的 profile 也参与变量插值，必填项由程序启动时检查。
+  # 会签（可选），见 docs/countersign.md：删除工程或组、合并到受控分支，都要凑够规则文件里指定名册的签字
+  # 才由它执行。仅在启用 countersign profile 时创建；未启用时不渲染、不启动，gitlab 服务不受影响。
+  # 规则在会签目录的 rules.toml 里，删除请求的转发规则写在持久化的 gitlab.rb 里（ops/countersign/gitlab.rb.example），
+  # 由 GitLab 自带的 Nginx 执行。这里不能写 ${VAR:?}：未启用的 profile 也参与变量插值，必填项由程序启动时检查。
   # 不设 depends_on，启停它不会连带启动或重建 gitlab。重启策略固定，不跟随
   # GITLAB_RESTART_POLICY：gitlab.rb 里的规则把网页表单提交和工程、组的 API 写请求转给它判断，它没运行时这些请求会 502。
-  deletion-control:
+  countersign:
     image: python:3.12-alpine
-    profiles: [deletion-control]
-    container_name: dockseed-gitlab-deletion-control
+    profiles: [countersign]
+    container_name: dockseed-gitlab-countersign
     restart: unless-stopped
-    command: [python3, -I, /opt/deletion-control/deletion_control.py]
+    command: [python3, -I, /opt/countersign/countersign.py]
     user: "65534:65534"
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     environment:
-      DELETION_REQUIRED_ADMINS: ${DELETION_REQUIRED_ADMINS:-0}
-      DELETION_REQUESTS_PROJECT: ${DELETION_REQUESTS_PROJECT:-}
-    # 不发布端口：GitLab 自带的 Nginx 经 Compose 网络访问 deletion-control:8931，系统钩子访问
-    # deletion-control:8933；它再经 gitlab:8932（gitlab.rb 中只认密钥的内部入口）访问 GitLab。
+      COUNTERSIGN_REQUESTS_PROJECT: ${COUNTERSIGN_REQUESTS_PROJECT:-}
+    # 日志是会签的执行记录之一，按大小轮转，不让它无限增长。
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    # 不发布端口：GitLab 自带的 Nginx 经 Compose 网络访问 countersign:8931，系统钩子访问
+    # countersign:8933；它再经 gitlab:8932（gitlab.rb 中只认密钥的内部入口）访问 GitLab。
     volumes:
       - type: bind
-        source: ./ops/deletion-control
-        target: /opt/deletion-control
+        source: ./ops/countersign
+        target: /opt/countersign
         read_only: true
-      # 令牌和内部入口密钥所在目录（token、upstream-key）。长格式绑定在宿主机路径不存在时报错，
-      # 不会自动创建空目录；挂载目录而非文件，覆盖文件后容器内立即可见。
+      # 会签目录：令牌 token、内部入口密钥 upstream-key、规则 rules.toml。长格式绑定在宿主机路径不存在时报错，
+      # 不会自动创建空目录；挂载目录而非文件，覆盖令牌或密钥后容器内立即可见（规则文件改了要重启服务）。
       - type: bind
-        source: ${DELETION_SECRETS_DIR:-./deletion-control}
-        target: /run/secrets/deletion-control
+        source: ${COUNTERSIGN_SECRETS_DIR:-./countersign}
+        target: /run/secrets/countersign
         read_only: true
+      # 受控分支清单（controlled）：启动时写，GitLab 容器里的 pre-receive 钩子只读。
+      - type: volume
+        source: countersign-state
+        target: /run/countersign
     healthcheck:
       test: [CMD, python3, -I, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8931/healthz', timeout=5)"]
       interval: 30s
@@ -119,6 +134,14 @@ services:
       start_period: 10s
 
 volumes:
+  # 会签服务写、GitLab 的 pre-receive 钩子读的受控分支清单。tmpfs 卷由 Docker 创建，属主就是 countersign 的容器用户，
+  # 不用在宿主机建目录；两个容器都停掉时内容清空，countersign 启动后再写（没有文件时钩子什么都不拦）。
+  countersign-state:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "uid=65534,gid=65534,mode=0755,size=1m"
   dockseed-gitlab-config:
     external: true
     name: dockseed-gitlab-config

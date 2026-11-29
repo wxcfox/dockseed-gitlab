@@ -6,10 +6,11 @@ repo=$(cd "$(dirname "$0")/.." && pwd -P)
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/dockseed-backup-test.XXXXXX")
 fixture=$(cd "$fixture" && pwd -P)
 trap 'rm -rf -- "$fixture"' EXIT
-mkdir -p "$fixture/bin" "$fixture/project/ops/deletion-control" "$fixture/project/docs"
+mkdir -p "$fixture/bin" "$fixture/project/ops/countersign" "$fixture/project/docs"
 cp "$repo/ops/backup.sh" "$fixture/project/ops/"
 deployment_files=(docker-compose.yml README.md ops/transfer.sh docs/recovery.md docs/email.md
-    ops/deletion-control/deletion_control.py ops/deletion-control/gitlab.rb.example docs/deletion-control.md)
+    ops/countersign/countersign.py ops/countersign/gitlab.rb.example ops/countersign/rules.toml.example
+    ops/countersign/pre-receive docs/countersign.md)
 for file in "${deployment_files[@]}"; do
     printf 'offline deployment fixture\n' > "$fixture/project/$file"
 done
@@ -92,7 +93,7 @@ case "$1" in
         case "$3" in
             *State.Running*) if [[ $MOCK_CASE = unhealthy ]]; then printf 'true unhealthy\n'; else printf 'true healthy\n'; fi ;;
             '{{.Image}}') printf 'sha256:%064d\n' 0 ;;
-            '{{.Config.Image}}') printf 'gitlab/gitlab-ce:19.3.0-ce.0\n' ;;
+            '{{.Config.Image}}') printf 'gitlab/gitlab-ce:19.6.2-ce.0\n' ;;
             *) bad "$@" ;;
         esac
         exit 0 ;;
@@ -140,9 +141,9 @@ case "$1" in
         printf 'external_url "http://fixture.invalid"\ngitlab_rails["initial_root_password"] = "fixture-password-do-not-print"\n' ;;
     dpkg-query)
         [[ $3 = '--showformat=${Package} ${Version} ${db:Status-Status}\n' ]] || bad "$@"
-        if [[ $MOCK_CASE != missing-version ]]; then printf 'gitlab-ce 19.3.0-ce.0 installed\n'; fi
+        if [[ $MOCK_CASE != missing-version ]]; then printf 'gitlab-ce 19.6.2-ce.0 installed\n'; fi
         if [[ $MOCK_CASE = ambiguous-packages ]]; then
-            printf 'gitlab-ee 19.3.0-ee.0 installed\n'
+            printf 'gitlab-ee 19.6.2-ee.0 installed\n'
         else printf 'gitlab-ee  not-installed\n'; fi ;;
     gitlab-rails)
         [[ $MOCK_CASE != nonzero-keep-time ]] || exit 36
@@ -196,7 +197,7 @@ case "$1" in
                     printf 'fixture registry layers\n' | gzip > "$MOCK_STATE/app/registry.tar.gz"
                 fi ;;
         esac
-        skip=remote version=19.3.0
+        skip=remote version=19.6.2
         if [[ $MOCK_CASE = partial-backup ]]; then skip=remote,repositories; fi
         if [[ $MOCK_CASE = wrong-version ]]; then version=19x3y0; fi
         if [[ $MOCK_CASE != missing-metadata ]]; then

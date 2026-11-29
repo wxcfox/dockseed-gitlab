@@ -100,26 +100,30 @@ absent() {
     fi
 }
 cat > "$fixture/compose.env" <<'ENV'
-GITLAB_VERSION=19.3.0-ce.0
+GITLAB_VERSION=19.6.2-ce.0
 GITLAB_ROOT_PASSWORD=offline-fixture-only
 ENV
 render
-grep -Fq 'image: gitlab/gitlab-ce:19.3.0-ce.0' "$fixture/rendered.yml"
+grep -Fq 'image: gitlab/gitlab-ce:19.6.2-ce.0' "$fixture/rendered.yml"
 absent -Fq 'platform:'
 grep -Fq 'restart: unless-stopped' "$fixture/rendered.yml"
 [[ $(grep -c 'host_ip: 127.0.0.1' "$fixture/rendered.yml") = 3 ]]
-absent -Eq 'dockseed-gitlab-deletion-control|python:'
+absent -Eq 'dockseed-gitlab-countersign|python:'
+# The controlled-branch list is mounted read-only into gitlab whether or not countersign runs.
+[[ $(grep -c 'target: /run/countersign$' "$fixture/rendered.yml") = 1 ]]
+grep -Fq 'type: tmpfs' "$fixture/rendered.yml"
+grep -Fq 'o: uid=65534,gid=65534,mode=0755,size=1m' "$fixture/rendered.yml"
 printf 'PASS: Compose / Mac defaults\n'
 
-# Optional deletion control renders only with its profile and leaves gitlab unchanged.
+# Optional countersign renders only with its profile and leaves gitlab unchanged.
 env -i PATH="$PATH" HOME="$HOME" docker compose --project-directory "$fixture" \
     --env-file "$fixture/compose.env" -f "$fixture/docker-compose.yml" config gitlab > "$fixture/gitlab-only.yml"
-printf 'COMPOSE_PROFILES=deletion-control\n' >> "$fixture/compose.env"
+printf 'COMPOSE_PROFILES=countersign\n' >> "$fixture/compose.env"
 render
 env -i PATH="$PATH" HOME="$HOME" docker compose --project-directory "$fixture" \
     --env-file "$fixture/compose.env" -f "$fixture/docker-compose.yml" config gitlab > "$fixture/gitlab-with-profile.yml"
 cmp -s "$fixture/gitlab-only.yml" "$fixture/gitlab-with-profile.yml"
-grep -Fq 'container_name: dockseed-gitlab-deletion-control' "$fixture/rendered.yml"
+grep -Fq 'container_name: dockseed-gitlab-countersign' "$fixture/rendered.yml"
 [[ $(grep -c 'image: python:3.12-alpine' "$fixture/rendered.yml") = 1 ]]
 [[ $(grep -c 'restart: unless-stopped' "$fixture/rendered.yml") = 2 ]]
 [[ $(grep -c 'read_only: true$' "$fixture/rendered.yml") -ge 3 ]]
@@ -127,11 +131,16 @@ grep -Fq 'container_name: dockseed-gitlab-deletion-control' "$fixture/rendered.y
 # No published port: GitLab's own Nginx and the system hook reach it on the Compose network.
 [[ $(grep -c 'host_ip: 127.0.0.1' "$fixture/rendered.yml") = 3 ]]
 absent -Fq 'published: "8931"'
-grep -Fq 'DELETION_REQUIRED_ADMINS: "0"' "$fixture/rendered.yml"
-grep -Fq 'target: /run/secrets/deletion-control' "$fixture/rendered.yml"
+grep -Fq 'COUNTERSIGN_REQUESTS_PROJECT: ""' "$fixture/rendered.yml"
+[[ $(grep -c 'target: /run/countersign$' "$fixture/rendered.yml") = 2 ]]
+absent -Eq 'COUNTERSIGN_(DELETE_ADMINS|MERGE_RULES)'
+grep -Fq 'target: /run/secrets/countersign' "$fixture/rendered.yml"
+# Logs are part of the record: bounded by size, so they never fill the disk.
+grep -Fq 'max-size: 10m' "$fixture/rendered.yml"
+grep -Fq 'max-file: "5"' "$fixture/rendered.yml"
 absent -Fq 'depends_on'
 sed -i.orig '/^COMPOSE_PROFILES=/d' "$fixture/compose.env"
-printf 'PASS: Compose / deletion-control profile is opt-in\n'
+printf 'PASS: Compose / countersign profile is opt-in\n'
 
 cat >> "$fixture/compose.env" <<'ENV'
 GITLAB_EXTERNAL_URL=http://203.0.113.10:8929
@@ -142,7 +151,7 @@ GITLAB_REGISTRY_BIND_ADDR=192.0.2.10
 GITLAB_RESTART_POLICY=no
 ENV
 render
-grep -Fq 'image: gitlab/gitlab-ce:19.3.0-ce.0' "$fixture/rendered.yml"
+grep -Fq 'image: gitlab/gitlab-ce:19.6.2-ce.0' "$fixture/rendered.yml"
 absent -Fq 'platform:'
 grep -Eq "restart: [\"']?no[\"']?$" "$fixture/rendered.yml"
 grep -Fq "gitlab_rails['gitlab_ssh_host'] = '203.0.113.10'" "$fixture/rendered.yml"
