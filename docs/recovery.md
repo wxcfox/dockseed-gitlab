@@ -157,7 +157,7 @@ docker exec dockseed-gitlab rmdir /var/opt/gitlab/backups/.dockseed-backup.lock
 OSS_DESTINATION=oss://your-private-bucket/gitlab/daily OSS_ENDPOINT=https://oss-cn-shanghai.aliyuncs.com bash ops/transfer.sh upload /绝对路径/本次备份目录
 ```
 
-上传先校验本地完整性，再检查 ossutil 退出码并以官方 [ossutil hash crc64](https://www.alibabacloud.com/help/en/oss/developer-reference/hash-calculate-crc64-or-md5) 核对远端内容，不以大小或 ETag 代替。四个备份文件及 `SHA256SUMS` 全部通过后才最后上传远端 `COMPLETE`。**本地、远端完成标记均不表示恢复演练通过。** 日志不上传；默认保留本地全部文件。显式追加 `--remove-local` 才在远端全部成功后删除本次已上传文件、`SHA256SUMS` 和 `LOCAL_COMPLETE`，日志保留。
+上传先校验本地完整性，再检查 ossutil 退出码并以官方 [ossutil hash crc64](https://www.alibabacloud.com/help/en/oss/developer-reference/hash-calculate-crc64-or-md5) 核对远端内容，不以大小或 ETag 代替。四个备份文件及 `SHA256SUMS` 全部通过后才最后上传远端 `COMPLETE`。每次 ossutil 调用失败会间隔 10 秒重试两次，以跳过元数据超时等短暂错误。**本地、远端完成标记均不表示恢复演练通过。** 日志不上传；默认保留本地全部文件。显式追加 `--remove-local` 才在远端全部成功后删除本次已上传文件、`SHA256SUMS` 和 `LOCAL_COMPLETE`，日志保留。
 
 上传失败时，本地完整备份仍在；cron 不会自动重传旧目录，持续失败会积占 ESSD 空间。先暂停计划、修复上传问题，再用原参数重传同一目录；无需重新备份 GitLab 或操作容器锁。需要上传成功后回收本次文件时执行：
 
