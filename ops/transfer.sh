@@ -85,15 +85,25 @@ verify_package() {
     (cd "$dir" && "${sha[@]}" -c SHA256SUMS)
 }
 
+# Two retries let a transient error, such as an ECS metadata timeout, pass;
+# cp skips existing objects and resumes, so retrying is safe.
+oss_retry() {
+    local attempt
+    for attempt in 1 2 3; do
+        "$@" && return 0
+        [[ $attempt = 3 ]] || { log "ossutil failed; retrying in 10s ($attempt/2)"; sleep 10; }
+    done
+    return 1
+}
 copy_object() {
     log "$action ${1##*/} -> ${2##*/}"
-    ossutil cp "$1" "$2" --endpoint "$OSS_ENDPOINT" --ignore-existing --no-progress \
+    oss_retry ossutil cp "$1" "$2" --endpoint "$OSS_ENDPOINT" --ignore-existing --no-progress \
         --checkpoint-dir "$dir/checkpoints" --output-dir "$dir/ossutil-output" ||
         fail "transfer failed; check $dir/transfer.log (credentials, permissions, endpoint and network)"
 }
 crc64() {
     local value
-    value=$(ossutil hash crc64 "$1" --endpoint "$OSS_ENDPOINT" --output-format raw |
+    value=$(oss_retry ossutil hash crc64 "$1" --endpoint "$OSS_ENDPOINT" --output-format raw |
         awk '$1 ~ /^[0-9]+$/ {print $1}') || fail "cannot compute CRC64: $1"
     [[ $value =~ ^[0-9]+$ ]] || fail 'ossutil did not return a CRC64 value'
     printf '%s\n' "$value"
@@ -128,7 +138,7 @@ else
     headroom_kb=1048576 # 1 GiB
     required_kb=$headroom_kb
     for file in COMPLETE SHA256SUMS "${files[@]}"; do
-        bytes=$(ossutil api head-object --bucket "${object_path%%/*}" --key "${object_path#*/}/$file" \
+        bytes=$(oss_retry ossutil api head-object --bucket "${object_path%%/*}" --key "${object_path#*/}/$file" \
             --endpoint "$OSS_ENDPOINT" --output-format json \
             --output-query 'to_number(Header."Content-Length"[0])' --quiet) ||
             fail "cannot read remote file size: $file; check $dir/transfer.log"

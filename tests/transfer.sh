@@ -18,7 +18,7 @@ mkdir "$fixture/bin"
 cp "$repo/ops/transfer.sh" "$fixture/transfer.sh"
 if command -v sha256sum >/dev/null 2>&1; then sha=(sha256sum); else sha=(shasum -a 256); fi
 # No Docker, Git, real ossutil or checkout/.env is reachable through this PATH.
-for tool in bash date sed mkdir awk grep rm cp dirname cksum sleep "${sha[0]}"; do
+for tool in bash date sed mkdir awk grep rm cp dirname cksum "${sha[0]}"; do
     ln -s "$(command -v "$tool")" "$fixture/bin/$tool"
 done
 export MOCK_REAL_RMDIR MOCK_REAL_MV
@@ -86,6 +86,9 @@ case "${1:-}" in
         [[ $# = 7 && $2 = crc64 && $4 = --endpoint && $5 = https://oss-fixture.invalid &&
             $6 = --output-format && $7 = raw ]] || bad 'unexpected hash arguments'
         printf 'hash %s\n' "$3" >> "$MOCK_STATE/commands"
+        if [[ $MOCK_CASE = transient && $3 = oss://*/manifest.txt && ! -e $MOCK_STATE/failed-once ]]; then
+            : > "$MOCK_STATE/failed-once"; exit 1
+        fi
         if [[ $3 = oss://*/config.tar ]]; then
             if [[ $MOCK_CASE = crc-mismatch ]]; then printf '0  mock\n'; exit 0; fi
             if [[ $MOCK_CASE = crc-failure ]]; then printf '123  mock\n'; exit 23; fi
@@ -113,6 +116,10 @@ case "${0##*/}" in
     mv)
         if [[ $MOCK_CASE = publish-failure && ${!#} = "$MOCK_STATE/download/LOCAL_COMPLETE" ]]; then exit 25; fi
         exec "$MOCK_REAL_MV" "$@" ;;
+    sleep)
+        # Record retry waits instead of sleeping; the mock's own short polls still sleep.
+        if [[ $1 = 0.* ]]; then exec /bin/sleep "$1"; fi
+        printf 'sleep %s\n' "$1" >> "$MOCK_STATE/commands" ;;
     *) exit 99 ;;
 esac
 MOCK
@@ -120,6 +127,7 @@ chmod +x "$fixture/bin/local-operation"
 ln -s local-operation "$fixture/bin/rmdir"
 ln -s local-operation "$fixture/bin/mv"
 ln -s local-operation "$fixture/bin/df"
+ln -s local-operation "$fixture/bin/sleep"
 
 marker_for() {
     local digest
@@ -197,6 +205,11 @@ OSS_DESTINATION='' expect pass download "oss://fixture-bucket/daily/$id" "$MOCK_
 for file in "${files[@]}" SHA256SUMS LOCAL_COMPLETE; do cmp "$source/$file" "$MOCK_STATE/download/$file"; done
 [[ ! -e $source/.transfer.lock && ! -e $MOCK_STATE/download/.transfer.lock ]]
 
+# A one-off ossutil failure (an ECS metadata timeout in production) is retried.
+setup_case transient
+expect pass upload "$source"
+[[ -s $remote/COMPLETE && $(grep -c '^sleep 10$' "$MOCK_STATE/commands") = 1 ]]
+
 setup_case remove-local
 expect pass upload "$source" --remove-local
 for file in "${files[@]}" SHA256SUMS LOCAL_COMPLETE; do [[ ! -e $source/$file ]]; done
@@ -233,6 +246,7 @@ for scenario in upload-failure crc-mismatch crc-failure existing-different; do
     for file in "${files[@]}" SHA256SUMS LOCAL_COMPLETE; do [[ -s $source/$file ]]; done
     if [[ $scenario = existing-different ]]; then [[ $(cat "$remote/config.tar") = 'pre-existing object must survive' ]]; fi
     if [[ $scenario = upload-failure ]]; then
+        [[ $(grep -c '^cp .*/config\.tar$' "$MOCK_STATE/commands") = 3 ]]
         # Retry the same package and partially uploaded prefix without regenerating it.
         MOCK_CASE=upload-retry
         expect pass upload "$source"
