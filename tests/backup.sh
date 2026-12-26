@@ -154,7 +154,13 @@ case "$1" in
             registry-*) printf 'true\n' ;;
             *) printf 'false\n' ;;
         esac ;;
-    du) du -k "$MOCK_STATE/container/$3" ;;
+    du)
+        if [[ $2 != -skc ]]; then du -k "$MOCK_STATE/container/$3"; exit 0; fi
+        [[ $MOCK_CASE != measure-failure ]] || exit 1
+        # 36.4 GiB of data needs 81.0 GiB free.
+        case "$MOCK_CASE" in separate-filesystems|low-work-space|low-backup-space) total=38130036 ;; *) total=1000 ;; esac
+        printf '%s\ttotal\n' "$total"
+        [[ $MOCK_CASE != measure-vanished-files ]] || exit 1 ;;
     sha256sum)
         if [[ $MOCK_CASE = copy-corruption ]]; then printf '%064d  file\n' 0
         elif [[ ${MOCK_REAL_SHA##*/} = shasum ]]; then "$MOCK_REAL_SHA" -a 256 "$MOCK_STATE/container/$2"
@@ -223,11 +229,7 @@ for tool in docker git df tar mv mkdir "${sha[0]}"; do ln -s mock "$fixture/bin/
 
 setup() {
     export MOCK_CASE=$1 MOCK_STATE="$fixture/$1"
-    export BACKUP_WORK_DIR="$MOCK_STATE/work" BACKUP_ESTIMATE_KB=100000
-    if [[ $1 = archive-too-large ]]; then BACKUP_ESTIMATE_KB=1; fi
-    case "$1" in
-        separate-filesystems|low-work-space|low-backup-space) BACKUP_ESTIMATE_KB=20971520 ;;
-    esac
+    export BACKUP_WORK_DIR="$MOCK_STATE/work"
     backups=$MOCK_STATE/container/var/opt/gitlab/backups
     lock=$backups/.dockseed-backup.lock
     mkdir -p "$BACKUP_WORK_DIR/historical" "$backups" "$MOCK_STATE/container/etc/gitlab"
@@ -293,7 +295,7 @@ run_case() {
         for run in "$BACKUP_WORK_DIR"/dockseed-*; do [[ ! -e $run/LOCAL_COMPLETE ]]; done
         case "$scenario" in
             # These failures acquire no lock, except publish-failure after unlock.
-            unhealthy|low-space|low-work-space|low-backup-space|df-failure|publish-failure|\
+            unhealthy|low-space|low-work-space|low-backup-space|df-failure|measure-failure|publish-failure|\
             work-create-failure|log-create-failure|nonzero-keep-time|missing-secret|missing-rb|\
             missing-version|ambiguous-packages|git-failure|missing-runtime-config|\
             deployment-archive-failure|registry-probe-failure|registry-invalid-state|\
@@ -345,8 +347,7 @@ run_case low-work-space
 grep -Fq 'host work directory: need 81.0 GiB, available 40.0 GiB' "$MOCK_STATE/errors"
 run_case low-backup-space
 grep -Fq 'container /var/opt/gitlab/backups: need 81.0 GiB, available 40.0 GiB' "$MOCK_STATE/errors"
-run_case archive-too-large pass
-grep -q 'WARNING: archives exceeded BACKUP_ESTIMATE_KB' "$MOCK_STATE/errors"
+run_case measure-vanished-files pass
 run_case lock-race
 grep -qx 'another task' "$lock/owner"
 reject_matches 'gitlab-backup create' "$MOCK_STATE/commands"
@@ -357,7 +358,7 @@ local_valid "$MOCK_STATE/retry-output"
 preserved
 passed=$((passed + 1))
 printf 'PASS: backup / retry after preflight failure\n'
-for scenario in unhealthy low-space df-failure nonzero-keep-time missing-secret missing-rb missing-version ambiguous-packages \
+for scenario in unhealthy low-space df-failure measure-failure nonzero-keep-time missing-secret missing-rb missing-version ambiguous-packages \
     missing-runtime-config deployment-archive-failure low-copy-space \
     app-failure missing-app config-failure missing-archived-secret wrong-secret-name missing-metadata wrong-version partial-backup \
     partial-extraction copy-corruption source-checksum-failure checksum-generation-failure \

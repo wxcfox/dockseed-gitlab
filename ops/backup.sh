@@ -20,12 +20,11 @@ else
     command -v shasum >/dev/null 2>&1 || fail 'sha256sum or shasum is required'
     sha=(shasum -a 256)
 fi
-if [[ -z ${BACKUP_WORK_DIR:-} || -z ${BACKUP_ESTIMATE_KB:-} ]]; then
+if [[ -z ${BACKUP_WORK_DIR:-} ]]; then
     # Keep $HOME literal in the copyable command example.
     # shellcheck disable=SC2016
-    fail 'set both parameters on the same command line, for example: BACKUP_WORK_DIR="$HOME/gitlab-backup-work" BACKUP_ESTIMATE_KB=20971520 bash ops/backup.sh (20 GiB budget; see docs/recovery.md)'
+    fail 'set BACKUP_WORK_DIR on the same command line, for example: BACKUP_WORK_DIR="$HOME/gitlab-backup-work" bash ops/backup.sh (see docs/recovery.md)'
 fi
-[[ $BACKUP_ESTIMATE_KB =~ ^[1-9][0-9]{0,11}$ ]] || fail 'BACKUP_ESTIMATE_KB must be positive decimal KiB (at most 12 digits)'
 [[ $BACKUP_WORK_DIR = /* && -d $BACKUP_WORK_DIR && ! -L $BACKUP_WORK_DIR ]] || fail 'BACKUP_WORK_DIR must be an existing absolute directory, not a symlink'
 [[ -s $repo/.env && -s $repo/docker-compose.yml ]] || fail 'actual .env and docker-compose.yml are required'
 compose=(docker compose --project-directory "$repo" --env-file "$repo/.env" -f "$repo/docker-compose.yml")
@@ -44,11 +43,17 @@ check_free() {
     [[ $available =~ ^[0-9]+$ ]] || fail "cannot read free space: $label"
     ((available >= required)) || fail "insufficient space at $label: $(awk -v need="$required" -v free="$available" 'BEGIN {printf "need %.1f GiB, available %.1f GiB", need/1048576, free/1048576}')"
 }
-# Allow for GitLab staging, archives and a host copy, plus headroom.
+# Two copies of the data coexist while packing and copying; allow 10% more, plus headroom.
+# du may exit nonzero when live files vanish; an unfinished run prints no total line.
+data=/var/opt/gitlab
+data_kb=$(docker exec "$cid" du -skc "$data/git-data" "$data/gitlab-rails" "$data/gitlab-ci/builds" \
+    "$data/postgresql/data" 2>/dev/null | awk '$2 == "total" {print $1}') || true
+[[ $data_kb =~ ^[1-9][0-9]*$ ]] || fail 'cannot measure GitLab data size'
+required=$((data_kb * 22 / 10 + headroom_kb))
 available=$(df -Pk "$work" | awk 'END {print $4}')
-check_free "$available" "$((4 * BACKUP_ESTIMATE_KB + headroom_kb))" 'host work directory'
+check_free "$available" "$required" 'host work directory'
 available=$(docker exec "$cid" df -Pk "$container_backups" | awk 'END {print $4}')
-check_free "$available" "$((4 * BACKUP_ESTIMATE_KB + headroom_kb))" "container $container_backups"
+check_free "$available" "$required" "container $container_backups"
 
 # The data-volume lock covers all checkouts. Check it now to avoid extra diagnostic
 # directories, then acquire it atomically with mkdir after preflight. Failures retain
@@ -168,11 +173,9 @@ config_file=$(docker exec "$cid" sh -c '
 [[ $config_file =~ ^gitlab_config_[0-9_]+\.tar$ ]] || fail 'cannot identify this task configuration archive'
 
 # 4. Copy and validate archives
-# Use actual archive sizes for the copy; an estimate is not a hard size limit.
 app_kb=$(docker exec "$cid" du -k "$container_backups/$app_file" | awk '{print $1}')
 config_kb=$(docker exec "$cid" du -k "$container_config/$config_file" | awk '{print $1}')
 [[ $app_kb =~ ^[0-9]+$ && $config_kb =~ ^[0-9]+$ ]] || fail 'cannot measure backup files'
-((app_kb + config_kb <= BACKUP_ESTIMATE_KB)) || log 'WARNING: archives exceeded BACKUP_ESTIMATE_KB; checking actual space; increase the budget for future backups'
 available=$(df -Pk "$work" | awk 'END {print $4}')
 check_free "$available" "$((app_kb + config_kb + headroom_kb))" 'host before copy'
 docker cp "$cid:$container_backups/$app_file" "$run/$app_file"
