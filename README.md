@@ -253,7 +253,7 @@ Mac 上的命名卷由 Docker Desktop 的 Linux VM 管理，可保留 GitLab 所
 
 ## 备份与恢复
 
-`ops/backup.sh` 使用 GitLab 官方工具生成完整本地备份，只需配置工作目录和容量预算，不需要 ossutil 或 OSS 凭证。`ops/transfer.sh` 独立上传、下载与校验备份；上传失败可重传已有目录，无需重新执行 GitLab 备份。具体命令见[备份与人工恢复说明](docs/recovery.md)。
+`ops/backup.sh` 使用 GitLab 官方工具生成完整本地备份，只需配置工作目录，不需要 ossutil 或 OSS 凭证。`ops/transfer.sh` 独立上传、下载与校验备份；上传失败可重传已有目录，无需重新执行 GitLab 备份。具体命令见[备份与人工恢复说明](docs/recovery.md)。
 
 本地备份默认保留，上传时显式追加 `--remove-local` 才在上传全部成功后清理本次备份文件。可选 cron 示例按日保存日志，不提供主动通知，负责人须定期确认最近成功备份。首次上线前须在隔离环境完成真实恢复；ECS 的 ESSD 挂载与 UUID 仍由管理员核对。
 

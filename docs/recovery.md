@@ -117,18 +117,18 @@ gitlab_rails['restore_registry_password'] = '<另一个独立随机密码>'
 
 ### 执行备份
 
-工作目录须已存在、归执行用户所有且权限为 `0700`；Mac 可用 `$HOME/gitlab-backup-work`，ECS 优先放 `/srv/gitlab/backup-work`。`BACKUP_ESTIMATE_KB` 是保守的完整导出及暂存预算，不能只按压缩包大小填写。开始前只检查宿主工作目录和容器 `/var/opt/gitlab/backups`，各需空闲 **4 倍预算＋1 GiB**，容纳导出、归档和复制；容器 `/tmp` 不套用这份预算。20 GiB 预算（`20971520`）对应 81 GiB 空闲；按上面的 ECS 布局，两处都位于 ESSD，这不是系统盘容量要求。Mac 须兼顾宿主工作目录和 Docker 虚拟磁盘的空间。
+工作目录须已存在、归执行用户所有且权限为 `0700`；Mac 可用 `$HOME/gitlab-backup-work`，ECS 优先放 `/srv/gitlab/backup-work`。开始前统计 GitLab 数据的实际大小，要求宿主工作目录和容器 `/var/opt/gitlab/backups` 各有 **2.2 倍＋1 GiB** 空闲，容纳导出、归档和复制。按上面的 ECS 布局，两处位于同一块 ESSD，不必相加；这不是系统盘容量要求。Mac 须兼顾宿主工作目录和 Docker 虚拟磁盘的空间。
 
 脚本只检查工作目录可写，不校验或修改其属主和 `0700` 权限，须由管理员设置。使用拥有该仓库且能访问 Docker 的用户执行，避免 Git 的仓库属主检查拒绝访问。
 
-空间不足会输出目录、所需及剩余容量并退出；复制前按实际文件大小复查。归档超过预算只记录警告，实际空间充足则继续，之后须调高预算。检查不预留空间，也不能保证备份期间其他写入不会用满磁盘。早期检查失败可能尚未创建本次目录，手工执行看终端，定时任务看下文当日日志。
+空间不足会输出目录、所需及剩余容量并退出；复制前按实际文件大小复查。检查不预留空间，也不能保证备份期间其他写入不会用满磁盘。早期检查失败可能尚未创建本次目录，手工执行看终端，定时任务看下文当日日志。
 
 在工程目录执行以下 Mac 示例，ECS 使用同一脚本，只替换工作目录。首次创建目录前设置 `umask`，不修改已有目录的权限。参数与脚本放在**同一行**，避免分开赋值未 `export` 导致脚本读不到：
 
 ```bash
 umask 077
 mkdir -p "$HOME/gitlab-backup-work"
-BACKUP_WORK_DIR="$HOME/gitlab-backup-work" BACKUP_ESTIMATE_KB=20971520 bash ops/backup.sh
+BACKUP_WORK_DIR="$HOME/gitlab-backup-work" bash ops/backup.sh
 ```
 
 只有成功时 stdout 才输出完整目录的绝对路径，阶段日志走 stderr。看到 `success; local backup ready` 后保存最后一行路径，供上传使用；不必重新执行备份。完整目录含四个备份文件：应用原始 ID 的 `_gitlab_backup.tar`、`config.tar`、`deployment.tar`、`manifest.txt`，以及 `SHA256SUMS`、`LOCAL_COMPLETE` 和私有 `operations.log`。成功后仅清理本次容器临时备份并释放锁，本地备份保留。
@@ -193,7 +193,6 @@ OSSUTIL_PROFILE=default
 OSS_DESTINATION=oss://your-private-bucket/gitlab/daily
 OSS_ENDPOINT=https://oss-cn-shanghai.aliyuncs.com
 BACKUP_WORK_DIR=/srv/gitlab/backup-work
-BACKUP_ESTIMATE_KB=20971520
 0 */6 * * * umask 077; ( date -u; flock -n 9 || { echo 'scheduled backup already running or lock unavailable; no backup started'; exit 1; }; cd /opt/dockseed-gitlab && backup_dir=$(./ops/backup.sh) && ./ops/transfer.sh upload "$backup_dir" --remove-local ) 9>> "$BACKUP_WORK_DIR/.cron.lock" >> "$BACKUP_WORK_DIR/scheduled-backup-$(date +\%Y\%m\%d).log" 2>&1
 ```
 
